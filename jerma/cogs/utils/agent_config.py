@@ -29,6 +29,7 @@ AGENT_REPOS: dict[str, AgentRepo] = {
     'jermabot': AgentRepo('benrucker/JermaBot', 'develop'),
     'shigure-js': AgentRepo('ecfidler/shigure-js', 'main'),
     'whid10': AgentRepo('benrucker/whid10', 'main'),
+    'whid': AgentRepo('benrucker/whid', 'main'),
 }
 
 AGENT_BRANCH_PREFIX = 'jermabot'
