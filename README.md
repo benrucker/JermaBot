@@ -108,11 +108,13 @@ uv run main.py [ (-mycroft MYCROFT_PATH | -voice VOICE_PATH | -espeak),
                  (-mv MYCROFT_VOICE)]
                [-jd JTALK_PATH]
                [-jv JAPANESE_VOICE]
+               [--track (beta | production)]
 ```
 
 - `-mycroft`, `-voice`, `-espeak`: You **must** include _one_ of these flags on startup to specify which tts engine Jerma will use. If you do mycroft or voice, you must also include the path to the mimic.exe or voice.exe after the flag.
   - e.g. `-mycroft tts/mimic.exe`
 - `-mv PATH_TO_VOICE` allows you to specify which voice you want to use with mycroft mimic. This flag is optional.
+- `--track beta` or `--track production` turns on self-deployment: the bot pulls its own checkout and reloads the changed cogs, or restarts, when GitHub's push webhook reports a push to its branch (`develop` for beta, `release` for production). On `beta` it also does this within a minute of a coding agent pull request for JermaBot merging, with no webhook needed. Without the flag the bot never updates itself.
 
 ### Running the tests:
 

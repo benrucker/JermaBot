@@ -13,6 +13,7 @@ from aiohttp import web
 from discord.ext import commands
 
 from jermabot import JermaBot
+from .utils.agent_workspace import WorkspaceError
 
 
 async def setup(bot: JermaBot):
@@ -36,6 +37,11 @@ class Deploy(commands.Cog):
     # Files under jerma/cogs/utils/ or __init__ are NOT matched.
     _COGS_FILE_RE = re.compile(r'^jerma/cogs/([^/]+)\.py$')
 
+    # This bot's own repo, by its key in the coding agent's AGENT_REPOS.
+    _AGENT_REPO = 'jermabot'
+    _MERGE_POLL_SECONDS = 60
+    _AGENT_IDLE_POLL_SECONDS = 5
+
     def __init__(self, bot: JermaBot):
         self.bot = bot
         # TODO: narrow JermaBot.track to str (not str | None) so this assignment is type-safe
@@ -45,11 +51,21 @@ class Deploy(commands.Cog):
         self._webhook_task: asyncio.Task | None = None
         self._runner: web.AppRunner | None = None
         self._restart_task: asyncio.Task | None = None
+        self._merge_watch_task: asyncio.Task | None = None
+        self._merge_deploys: set[asyncio.Task] = set()
+        # Agent pull requests for this repo: the ones still open, and the
+        # ones already merged or closed and so never asked about again.
+        self._open_prs: set[str] = set()
+        self._settled_prs: set[str] = set()
 
     async def cog_load(self):
         self._webhook_task = asyncio.create_task(self._run_webhook_server())
+        if self.track == 'beta':
+            self._merge_watch_task = asyncio.create_task(self._watch_agent_merges())
 
     async def cog_unload(self):
+        if self._merge_watch_task:
+            self._merge_watch_task.cancel()
         if self._webhook_task:
             self._webhook_task.cancel()
             try:
@@ -120,6 +136,9 @@ class Deploy(commands.Cog):
             return
 
         print(f'[deploy] Push to {pushed_branch}, pulling...')
+        await self._pull_and_apply()
+
+    async def _pull_and_apply(self):
         result = self._git_pull_and_diff()
         if result is None:
             print('[deploy] Already up to date or pull failed.')
@@ -138,6 +157,69 @@ class Deploy(commands.Cog):
                 self._schedule_4am_restart()
             else:
                 await self._restart()
+
+    # ------------------------------------------------------------------
+    # Agent pull request merges (beta only)
+    # ------------------------------------------------------------------
+
+    async def _watch_agent_merges(self):
+        """Deploy when a pull request from an agent thread merges.
+
+        Polls GitHub rather than waiting on the webhook, so it works on a
+        host GitHub cannot reach. The deploy runs as its own task because
+        it may unload this cog, which cancels this one.
+        """
+        while True:
+            try:
+                if await self._check_agent_merges():
+                    task = asyncio.create_task(self._deploy_agent_merge())
+                    self._merge_deploys.add(task)
+                    task.add_done_callback(self._merge_deploys.discard)
+            except Exception as e:
+                print(f'[deploy] Agent merge check failed: {e}')
+            await asyncio.sleep(self._MERGE_POLL_SECONDS)
+
+    async def _check_agent_merges(self) -> bool:
+        """Return True if an agent pull request for this repo merged since the last check."""
+        agent = self.bot.get_cog('Agent')
+        if agent is None:
+            return False
+        service = agent.service
+
+        # A conversation forgets a finished pull request on its next turn,
+        # which can come before the next poll, so remember every url seen.
+        for conversation in list(service.conversations.values()):
+            url = conversation.pr_urls.get(self._AGENT_REPO)
+            if url and url not in self._settled_prs:
+                self._open_prs.add(url)
+
+        merged = False
+        for url in sorted(self._open_prs):
+            try:
+                state = await service.workspace.pull_request_state(url)
+            except WorkspaceError as e:
+                print(f'[deploy] Could not check {url}: {e}')
+                continue
+            if state.get('state') == 'OPEN':
+                continue
+            self._open_prs.discard(url)
+            self._settled_prs.add(url)
+            if state.get('mergedAt'):
+                print(f'[deploy] Agent pull request merged: {url}')
+                merged = True
+        return merged
+
+    async def _deploy_agent_merge(self):
+        # A restart or a reload of the agent cog would cut off any turn in flight.
+        while self._agent_busy():
+            await asyncio.sleep(self._AGENT_IDLE_POLL_SECONDS)
+        await self._pull_and_apply()
+
+    def _agent_busy(self) -> bool:
+        agent = self.bot.get_cog('Agent')
+        return agent is not None and any(
+            conversation.lock.locked()
+            for conversation in agent.service.conversations.values())
 
     async def _reload_cogs(self, extensions: list[str]):
         for ext in extensions:
