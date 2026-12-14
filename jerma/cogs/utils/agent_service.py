@@ -1,7 +1,8 @@
 """Orchestration for coding-agent conversations.
 
 The agent cog knows only this module's interface (has_conversation / run /
-start / close), so changes to how conversations execute stay behind it. A
+recover / merged_conversations / settle_pull_requests / start / close), so
+changes to how conversations execute stay behind it. A
 conversation is keyed by the Discord channel its replies live in, and it
 owns a branch, an agent session, and at most one pull request per repo,
 updated turn by turn. Conversations run concurrently; turns of the same
@@ -104,6 +105,10 @@ class Conversation:
     checkout: ConversationCheckout
     session_id: str | None = None
     pr_urls: dict[str, str] = field(default_factory=dict)  # repo -> PR url
+    # Pull requests the merge watch is done with: merged ones the thread
+    # was archived for, and closed ones that never will merge. Persisted,
+    # so a restart does not archive a thread the owner has since reopened.
+    settled_prs: list[str] = field(default_factory=list)
     # to_state still writes this, and nothing reads it back since
     # eviction went away.
     last_active: datetime = field(default_factory=datetime.now)
@@ -111,12 +116,17 @@ class Conversation:
 
     def to_state(self) -> dict:
         """The persisted shape; the lock and checkout root are runtime-only."""
-        return {
+        state = {
             'branch': self.checkout.branch,
             'session_id': self.session_id,
             'pr_urls': self.pr_urls,
             'last_active': self.last_active.isoformat(),
         }
+        # Left out while empty, so a record no pull request has settled
+        # in keeps the shape it was written in.
+        if self.settled_prs:
+            state['settled_prs'] = self.settled_prs
+        return state
 
     @classmethod
     def from_state(cls, entry: dict, root: Path,
@@ -132,6 +142,7 @@ class Conversation:
             checkout=ConversationCheckout(root, entry['branch'], workspace),
             session_id=entry.get('session_id'),
             pr_urls=entry.get('pr_urls') or {},
+            settled_prs=entry.get('settled_prs') or [],
             last_active=(datetime.fromisoformat(last_active) if last_active
                          else datetime.now()),
         )
@@ -397,6 +408,58 @@ class AgentTaskService:
                                                    pr_urls=dict(pr_urls))
             self._save_state()
             return True
+
+    async def merged_conversations(self) -> dict[int, list[str]]:
+        """The conversations whose pull requests have merged, each with
+        the merged urls, so the caller can archive their threads.
+
+        A conversation is done when at least one of its pull requests
+        merged and none is still open. A pull request closed without
+        merging neither archives a thread nor holds one open. A
+        conversation in the middle of a turn waits for the next call. The
+        caller reports back through settle_pull_requests, and until it
+        does the same conversation is returned again.
+
+        Only conversations this host has a record of are watched. A
+        failed lookup is printed and tried again next time.
+        """
+        merged: dict[int, list[str]] = {}
+        for key, conversation in list(self.conversations.items()):
+            pending = [url for url in conversation.pr_urls.values()
+                       if url not in conversation.settled_prs]
+            if not pending or conversation.lock.locked():
+                continue
+            try:
+                states = [await self.workspace.pull_request_state(url)
+                          for url in pending]
+            except (WorkspaceError, ValueError) as error:
+                print(f'Agent service: could not check the pull requests of '
+                      f'{key}: {one_line(error)}')
+                continue
+            closed = [url for url, state in zip(pending, states)
+                      if state.get('state') == 'CLOSED'
+                      and not state.get('mergedAt')]
+            if closed:
+                self.settle_pull_requests(key, closed)
+            # Asked again, because a turn can have started while GitHub
+            # was answering.
+            if conversation.lock.locked() or any(
+                    state.get('state') == 'OPEN' for state in states):
+                continue
+            done = [url for url, state in zip(pending, states)
+                    if state.get('mergedAt')]
+            if done:
+                merged[key] = done
+        return merged
+
+    def settle_pull_requests(self, key: int, urls: list[str]):
+        """Stop watching these pull requests of a conversation."""
+        conversation = self.conversations.get(key)
+        if conversation is None:
+            return
+        conversation.settled_prs += [url for url in urls
+                                     if url not in conversation.settled_prs]
+        self._save_state()
 
     async def _startup(self):
         cloned = await self.workspace.ensure_repos()

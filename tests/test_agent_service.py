@@ -367,6 +367,112 @@ async def test_two_messages_at_once_recover_one_conversation(recovering):
     assert len(recovering.asked) == 1
 
 
+# --- merged pull requests (R1.4) ---------------------------------------
+
+
+OPEN = {'state': 'OPEN', 'mergedAt': None}
+MERGED = {'state': 'MERGED', 'mergedAt': '2026-12-14T10:00:00Z'}
+CLOSED = {'state': 'CLOSED', 'mergedAt': None}
+
+
+@pytest.fixture
+def watching(agent_dirs, monkeypatch):
+    """A service whose pull request states come from a script."""
+    _, conversations = agent_dirs
+    service = AgentTaskService()
+    service.states = {}
+    service.asked = []
+
+    async def pull_request_state(url):
+        service.asked.append(url)
+        answer = service.states[url]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(service.workspace, 'pull_request_state',
+                        pull_request_state)
+    return service, conversations
+
+
+async def test_a_merged_pull_request_finishes_its_conversation(watching):
+    service, conversations = watching
+    new_conversation(service, conversations, pr_urls={'x': PR_URL})
+    new_conversation(service, conversations, key=43, pr_urls={'z': OTHER_PR})
+    service.states = {PR_URL: MERGED, OTHER_PR: OPEN}
+
+    assert await service.merged_conversations() == {42: [PR_URL]}
+
+
+async def test_an_open_pull_request_keeps_the_conversation_going(watching):
+    """One branch, a pull request per repo. The thread is finished when
+    the last of them is."""
+    service, conversations = watching
+    new_conversation(service, conversations,
+                     pr_urls={'x': PR_URL, 'z': OTHER_PR})
+    service.states = {PR_URL: MERGED, OTHER_PR: OPEN}
+
+    assert await service.merged_conversations() == {}
+
+    service.states[OTHER_PR] = MERGED
+
+    assert await service.merged_conversations() == {42: [PR_URL, OTHER_PR]}
+
+
+async def test_a_settled_pull_request_is_not_asked_about_again(watching):
+    """Otherwise a thread the owner reopened would be archived again a
+    minute later, and again after every restart."""
+    service, conversations = watching
+    new_conversation(service, conversations, pr_urls={'x': PR_URL})
+    service.states = {PR_URL: MERGED}
+
+    service.settle_pull_requests(42, [PR_URL])
+    service.asked.clear()
+
+    assert await service.merged_conversations() == {}
+    assert service.asked == []
+    saved = json.loads((conversations / 'state.json').read_text(
+        encoding='utf-8'))
+    assert saved['42']['settled_prs'] == [PR_URL]
+
+    reloaded = AgentTaskService()
+    reloaded._load_state()
+    assert reloaded.conversations[42].settled_prs == [PR_URL]
+
+
+async def test_a_closed_pull_request_archives_nothing(watching):
+    service, conversations = watching
+    conversation = new_conversation(service, conversations,
+                                    pr_urls={'x': PR_URL})
+    service.states = {PR_URL: CLOSED}
+
+    assert await service.merged_conversations() == {}
+    # ...and is not asked about every minute from then on.
+    assert conversation.settled_prs == [PR_URL]
+
+
+async def test_a_conversation_mid_turn_waits_for_the_next_pass(watching):
+    service, conversations = watching
+    conversation = new_conversation(service, conversations,
+                                    pr_urls={'x': PR_URL})
+    service.states = {PR_URL: MERGED}
+
+    async with conversation.lock:
+        assert await service.merged_conversations() == {}
+
+    assert await service.merged_conversations() == {42: [PR_URL]}
+
+
+async def test_a_failed_lookup_costs_only_its_own_conversation(watching):
+    service, conversations = watching
+    new_conversation(service, conversations, pr_urls={'x': PR_URL})
+    new_conversation(service, conversations, key=43, pr_urls={'z': OTHER_PR})
+    service.states = {PR_URL: WorkspaceError('gh fell over'),
+                      OTHER_PR: MERGED}
+
+    assert await service.merged_conversations() == {43: [OTHER_PR]}
+
+
 # --- what a turn re-readies (R4.2) -----------------------------------
 
 

@@ -45,6 +45,11 @@ see, active and archived threads alike, keeps the ones it recognizes as
 ours, and runs whatever the owner said after the bot's last word in each
 as ordinary turns. It finds those threads in Discord, so it works on a
 host that has never heard of any of them (R6.5).
+
+A thread is archived once its pull requests have merged (R1.4). A
+background poll asks the service which conversations are finished, and
+archiving is all it does. The next owner message unarchives the thread and
+continues the conversation.
 """
 import asyncio
 import functools
@@ -342,9 +347,11 @@ async def setup(bot):
 
 
 class Agent(commands.Cog):
-    # The longest auto-archive Discord allows (a week). The bot never
-    # archives, locks, or deletes an agent thread itself.
+    # The longest auto-archive Discord allows (a week). The bot archives
+    # an agent thread itself only once its pull requests have merged, and
+    # never locks or deletes one.
     THREAD_ARCHIVE_MINUTES = 10080
+    MERGE_POLL_SECONDS = 60
 
     def __init__(self, bot: JermaBot):
         self.bot = bot
@@ -359,14 +366,68 @@ class Agent(commands.Cog):
         # again. Only the owner's own turns land here, and they stay for
         # the life of the process (see the end of _catch_up).
         self._live_ids: set[int] = set()
+        self._merge_watch_task: asyncio.Task | None = None
 
     async def cog_load(self):
         self.service.start()
+        self._merge_watch_task = asyncio.create_task(self._watch_merges())
 
     async def cog_unload(self):
         if self._catch_up_task is not None:
             self._catch_up_task.cancel()
+        if self._merge_watch_task is not None:
+            self._merge_watch_task.cancel()
         self.service.close()
+
+    async def _watch_merges(self):
+        """Archive each agent thread once its pull requests have merged.
+
+        Polls GitHub, as the deploy cog does for its own merges, so it
+        works on a host GitHub cannot reach. A failed pass is printed and
+        the next one tries again.
+        """
+        await self.bot.wait_until_ready()
+        while True:
+            try:
+                await self._archive_merged_threads()
+            except Exception:
+                traceback.print_exc()
+            await asyncio.sleep(self.MERGE_POLL_SECONDS)
+
+    async def _archive_merged_threads(self):
+        """One pass of the merge watch.
+
+        The service says which conversations are finished and hears back
+        once their thread is dealt with, so each merge archives its thread
+        once. Archiving ends nothing. A message from the owner unarchives
+        the thread and runs as a turn like any other.
+        """
+        for key, urls in (await self.service.merged_conversations()).items():
+            try:
+                await self._archive_thread(key)
+            except (discord.NotFound, discord.Forbidden) as error:
+                # A thread that is gone or out of the bot's hands will be
+                # no different a minute from now.
+                print(f'Agent merge watch: could not archive thread {key}, '
+                      f'and will not ask again: {error}')
+            except (discord.HTTPException, aiohttp.ClientError,
+                    asyncio.TimeoutError) as error:
+                print(f'Agent merge watch: could not archive thread {key}: '
+                      f'{error}')
+                continue
+            self.service.settle_pull_requests(key, urls)
+
+    async def _archive_thread(self, key: int):
+        """Archive a conversation's thread, if it has one still open.
+
+        A thread Discord already archived is not in the library's cache,
+        hence the fetch. A conversation in a DM has no thread at all.
+        """
+        channel = self.bot.get_channel(key)
+        if channel is None:
+            channel = await self.bot.fetch_channel(key)
+        if isinstance(channel, discord.Thread) and not channel.archived:
+            await channel.edit(archived=True)
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message):

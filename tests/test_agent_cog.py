@@ -60,8 +60,14 @@ class FakeBot:
     async def is_owner(self, user) -> bool:
         return getattr(user, 'id', None) == OWNER_ID
 
+    def get_channel(self, channel_id):
+        # Nothing is cached, which is what an archived thread looks like.
+        return None
+
     async def fetch_channel(self, channel_id):
         self.fetch_calls.append(channel_id)
+        if channel_id not in self.channels:
+            raise http_error(discord.NotFound, 404)
         return self.channels[channel_id]
 
     async def get_context(self, message):
@@ -285,7 +291,7 @@ async def test_a_discord_failure_is_reported_not_swallowed(cog, handled):
 async def test_a_failure_resolving_the_channel_is_reported(cog, handled):
     partial = MagicMock(spec=discord.PartialMessageable)
     partial.id = THREAD_ID
-    cog.bot.channels.clear()  # fetch_channel will raise KeyError otherwise
+    cog.bot.channels.clear()
     cog.bot.fetch_channel = AsyncMock(
         side_effect=http_error(discord.DiscordServerError, 503))
     message = make_message(partial, 'and also fix that')
@@ -326,6 +332,62 @@ async def test_a_new_thread_gets_the_longest_archive(cog, monkeypatch):
 
 DEMO_PR = 'https://github.com/benrucker/JermaBot/pull/1'
 OTHER_PR = 'https://github.com/ecfidler/shigure-js/pull/2'
+
+
+# --- archiving a thread whose pull requests merged (R1.4) --------------
+
+
+@pytest.fixture
+def merged(cog, monkeypatch):
+    """A service reporting THREAD_ID's pull request as merged, recording
+    what the cog settles."""
+    settled = []
+
+    async def merged_conversations():
+        return {THREAD_ID: [DEMO_PR]}
+
+    monkeypatch.setattr(cog.service, 'merged_conversations',
+                        merged_conversations)
+    monkeypatch.setattr(cog.service, 'settle_pull_requests',
+                        lambda key, urls: settled.append((key, urls)))
+    return settled
+
+
+async def test_a_merged_pull_request_archives_its_thread(cog, merged):
+    thread = make_thread(cog.bot)
+    thread.archived = False
+
+    await cog._archive_merged_threads()
+
+    thread.edit.assert_awaited_once_with(archived=True)
+    assert merged == [(THREAD_ID, [DEMO_PR])]
+
+
+async def test_an_already_archived_thread_is_only_settled(cog, merged):
+    thread = make_thread(cog.bot)
+    thread.archived = True
+
+    await cog._archive_merged_threads()
+
+    thread.edit.assert_not_awaited()
+    assert merged == [(THREAD_ID, [DEMO_PR])]
+
+
+async def test_a_deleted_thread_is_settled_rather_than_retried(cog, merged):
+    await cog._archive_merged_threads()
+
+    assert merged == [(THREAD_ID, [DEMO_PR])]
+
+
+async def test_a_thread_discord_would_not_archive_is_tried_again(cog, merged):
+    thread = make_thread(cog.bot)
+    thread.archived = False
+    thread.edit = AsyncMock(
+        side_effect=http_error(discord.HTTPException, 503))
+
+    await cog._archive_merged_threads()
+
+    assert merged == []
 
 
 def test_both_announcement_shapes_are_read():
