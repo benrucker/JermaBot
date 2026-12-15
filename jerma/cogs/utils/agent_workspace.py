@@ -275,15 +275,23 @@ class AgentWorkspace:
         return json.loads(output)
 
     async def merge_pull_request(self, url: str):
-        """Merge a pull request with a merge commit.
+        """Squash a pull request into one commit named "title (#number)".
 
-        gh wants the method named when nobody is there to ask. Whether the
-        branch goes with it is the repo's own setting, as it is for a
-        merge made on GitHub.
+        That is GitHub's "pull request title" squash setting, spelled out
+        here so the commit comes out the same in a repo set up some other
+        way. Whether the branch goes with it is the repo's own setting,
+        as it is for a merge made on GitHub.
         """
         self.root.mkdir(parents=True, exist_ok=True)
-        await self.run_authed(['gh', 'pr', 'merge', url, '--merge'],
-                              cwd=self.root)
+        output = await self.run_authed(
+            ['gh', 'pr', 'view', url, '--json', 'title,number'],
+            cwd=self.root)
+        pull_request = json.loads(output)
+        subject = f'{pull_request["title"]} (#{pull_request["number"]})'
+        await self.run_authed(
+            ['gh', 'pr', 'merge', url, '--squash',
+             '--subject', subject, '--body', ''],
+            cwd=self.root)
 
     async def branch_for_pull_request(self, url: str) -> str:
         """The head branch of a pull request.

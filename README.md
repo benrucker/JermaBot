@@ -96,7 +96,7 @@ JERMABOT_AGENT_REPOS_DIR=~/jermabot-agent/repos
 JERMABOT_AGENT_CONVERSATIONS_DIR=~/jermabot-agent/conversations
 ```
 
-A conversation lives in its Discord thread and survives restarts; the design is in `docs/agent-conversation-durability.md`. Each pull request the bot announces comes with an Open button and a Merge button; Merge merges it with a merge commit, for the owner only. The bot archives a thread within a minute of its pull requests merging, and posting in it again picks the conversation back up.
+A conversation lives in its Discord thread and survives restarts; the design is in `docs/agent-conversation-durability.md`. Each pull request the bot announces comes with an Open button and a Merge button; Merge squashes it into one commit named for the pull request's title and number, for the owner only. The bot archives a thread within a minute of its pull requests merging, and posting in it again picks the conversation back up.
 
 ### Running JermaBot:
 
