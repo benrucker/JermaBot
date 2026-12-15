@@ -274,6 +274,17 @@ class AgentWorkspace:
             cwd=self.root)
         return json.loads(output)
 
+    async def merge_pull_request(self, url: str):
+        """Merge a pull request with a merge commit.
+
+        gh wants the method named when nobody is there to ask. Whether the
+        branch goes with it is the repo's own setting, as it is for a
+        merge made on GitHub.
+        """
+        self.root.mkdir(parents=True, exist_ok=True)
+        await self.run_authed(['gh', 'pr', 'merge', url, '--merge'],
+                              cwd=self.root)
+
     async def branch_for_pull_request(self, url: str) -> str:
         """The head branch of a pull request.
 

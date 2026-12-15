@@ -473,6 +473,48 @@ async def test_a_failed_lookup_costs_only_its_own_conversation(watching):
     assert await service.merged_conversations() == {43: [OTHER_PR]}
 
 
+# --- the Merge button ----------------------------------------------------
+
+
+@pytest.fixture
+def merging(agent_dirs, monkeypatch):
+    """A service whose workspace records what it was told to merge."""
+    _, conversations = agent_dirs
+    service = AgentTaskService()
+    service.merged = []
+
+    async def merge_pull_request(url):
+        service.merged.append(url)
+
+    monkeypatch.setattr(service.workspace, 'merge_pull_request',
+                        merge_pull_request)
+    return service, conversations
+
+
+async def test_a_pull_request_merges_between_turns(merging):
+    service, conversations = merging
+    new_conversation(service, conversations, pr_urls={'x': PR_URL})
+
+    await service.merge_pull_request(42, PR_URL)
+    # A thread this host has no record of merges all the same.
+    await service.merge_pull_request(43, OTHER_PR)
+
+    assert service.merged == [PR_URL, OTHER_PR]
+
+
+async def test_a_pull_request_does_not_merge_mid_turn(merging):
+    """The turn's push would recreate the branch the merge deletes."""
+    service, conversations = merging
+    conversation = new_conversation(service, conversations,
+                                    pr_urls={'x': PR_URL})
+
+    async with conversation.lock:
+        with pytest.raises(WorkspaceError, match='still running'):
+            await service.merge_pull_request(42, PR_URL)
+
+    assert service.merged == []
+
+
 # --- what a turn re-readies (R4.2) -----------------------------------
 
 

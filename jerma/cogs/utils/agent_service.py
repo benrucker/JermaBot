@@ -1,8 +1,8 @@
 """Orchestration for coding-agent conversations.
 
 The agent cog knows only this module's interface (has_conversation / run /
-recover / merged_conversations / settle_pull_requests / start / close), so
-changes to how conversations execute stay behind it. A
+recover / merged_conversations / settle_pull_requests / merge_pull_request
+/ start / close), so changes to how conversations execute stay behind it. A
 conversation is keyed by the Discord channel its replies live in, and it
 owns a branch, an agent session, and at most one pull request per repo,
 updated turn by turn. Conversations run concurrently; turns of the same
@@ -64,6 +64,8 @@ STATE_FILE = 'state.json'
 # style so it reads as harness chatter rather than the agent talking
 # (R4.3). Its wording is the spec's, verbatim.
 RELOADING_NOTE = '-# _Reloading thread history. Some context might be lost._'
+MERGE_MID_TURN = ('A turn is still running in this conversation. Merge once '
+                  'it has finished.')
 
 
 @dataclass
@@ -445,6 +447,24 @@ class AgentTaskService:
                 # nothing more to ask GitHub.
                 self.settle_pull_requests(key, pending)
         return merged
+
+    async def merge_pull_request(self, key: int, url: str):
+        """Merge a pull request at the owner's say-so, from its thread.
+
+        Not in the middle of a turn. That turn's push would recreate the
+        branch GitHub deletes with the merge, under a pull request that is
+        already finished. Holding the lock for the merge keeps a turn from
+        starting halfway through it for the same reason. A thread this
+        host has no record of has no turn to collide with.
+        """
+        conversation = self.conversations.get(key)
+        if conversation is None:
+            await self.workspace.merge_pull_request(url)
+            return
+        if conversation.lock.locked():
+            raise WorkspaceError(MERGE_MID_TURN)
+        async with conversation.lock:
+            await self.workspace.merge_pull_request(url)
 
     def settle_pull_requests(self, key: int, urls: list[str]):
         """Stop watching these pull requests of a conversation."""

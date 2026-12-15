@@ -50,6 +50,11 @@ A thread is archived once its pull requests have merged (R1.4). A
 background poll asks the service which conversations are finished, and
 archiving is all it does. The next owner message unarchives the thread and
 continues the conversation.
+
+Each pull request announcement carries two buttons, Open and Merge. Merge
+reads the pull request out of the announcement it sits under, so it too
+needs nothing but Discord, and the merge watch above archives the thread
+afterwards as it would for a merge made on GitHub.
 """
 import asyncio
 import functools
@@ -108,6 +113,10 @@ UNREADABLE_THREAD = ("I couldn't read this thread's history to pick up where "
 NOTHING_SAID = '(The agent finished without saying anything.)'
 WORKSPACE_ERROR = 'Workspace error:'
 UNEXPECTED_ERROR = 'Error:'
+# What the Merge button answers with. Only whoever pressed it sees these.
+MERGE_OWNER_ONLY = 'Only my owner can merge this.'
+MERGE_NO_PULL_REQUEST = "I can't find a pull request in this message."
+MERGE_FAILED = "Couldn't merge the pull request:"
 
 
 def _timeout_notice(minutes) -> str:
@@ -342,6 +351,61 @@ def _collect_embed_image_urls(message: discord.Message) -> list[str]:
     return urls
 
 
+def _announced_pull_request(content: str) -> str | None:
+    """The pull request a single announcement message names, if any."""
+    return next(iter(parse_pr_announcements([content]).values()), None)
+
+
+class PullRequestButtons(discord.ui.View):
+    """Open and Merge, under a pull request announcement.
+
+    Open is a plain link. Merge has one fixed custom id and reads the pull
+    request back out of the announcement it sits under, so a button posted
+    before a restart, or by another host, works like any other. The cog
+    registers one url-less instance at load to catch those clicks.
+    """
+    MERGE_ID = 'agent:merge-pull-request'
+
+    def __init__(self, cog: 'Agent', url: str | None = None,
+                 merged: bool = False):
+        super().__init__(timeout=None)
+        self.cog = cog
+        if url is not None:
+            self.add_item(discord.ui.Button(label='Open', url=url))
+        merge = discord.ui.Button(
+            label='Merged' if merged else 'Merge',
+            style=(discord.ButtonStyle.grey if merged
+                   else discord.ButtonStyle.green),
+            custom_id=self.MERGE_ID, disabled=merged)
+        merge.callback = self._merge
+        self.add_item(merge)
+
+    async def _merge(self, interaction: discord.Interaction):
+        # Anyone in the channel can press a button. Only the owner merges.
+        if not await self.cog.bot.is_owner(interaction.user):
+            await interaction.response.send_message(MERGE_OWNER_ONLY,
+                                                    ephemeral=True)
+            return
+        url = _announced_pull_request(interaction.message.content)
+        if url is None:
+            await interaction.response.send_message(MERGE_NO_PULL_REQUEST,
+                                                    ephemeral=True)
+            return
+        # gh takes longer than the three seconds Discord allows a reply.
+        await interaction.response.defer()
+        try:
+            await self.cog.service.merge_pull_request(
+                interaction.channel_id, url)
+        except WorkspaceError as error:
+            # Ephemeral, so it never lands in the thread, where reading it
+            # back later would take it for the agent's words.
+            await interaction.followup.send(
+                f'{MERGE_FAILED}\n{error}'[:MESSAGE_LIMIT], ephemeral=True)
+            return
+        await interaction.edit_original_response(
+            view=PullRequestButtons(self.cog, url, merged=True))
+
+
 async def setup(bot):
     await bot.add_cog(Agent(bot))
 
@@ -370,6 +434,8 @@ class Agent(commands.Cog):
 
     async def cog_load(self):
         self.service.start()
+        # Merge buttons posted before this process started still work.
+        self.bot.add_view(PullRequestButtons(self))
         self._merge_watch_task = asyncio.create_task(self._watch_merges())
 
     async def cog_unload(self):
@@ -934,9 +1000,11 @@ class Agent(commands.Cog):
         if report.pull_requests:
             target = await ensure_channel()
             for pull_request in report.pull_requests:
-                await target.send(_pr_line(
-                    PR_OPENED if pull_request.created else PR_UPDATED,
-                    pull_request.repo_name, pull_request.url))
+                await target.send(
+                    _pr_line(
+                        PR_OPENED if pull_request.created else PR_UPDATED,
+                        pull_request.repo_name, pull_request.url),
+                    view=PullRequestButtons(self, pull_request.url))
 
     def _can_create_thread(self, channel) -> bool:
         """Whether the bot could make a thread here, should a turn need one."""

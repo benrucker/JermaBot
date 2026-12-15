@@ -16,14 +16,18 @@ import pytest
 from cogs.agent import (
     HISTORY_HEADING,
     IMAGE_LINK_MAX_BYTES,
+    MERGE_FAILED,
+    MERGE_OWNER_ONLY,
     TIMEOUT_NOTICE,
     UNREADABLE_THREAD,
     Agent,
+    PullRequestButtons,
     build_thread_history,
     fetch_image_link,
     parse_pr_announcements,
 )
 from cogs.utils.agent_service import TaskReport
+from cogs.utils.agent_workspace import PullRequestUpdate, WorkspaceError
 
 BOT_ID = 111
 OWNER_ID = 222
@@ -388,6 +392,106 @@ async def test_a_thread_discord_would_not_archive_is_tried_again(cog, merged):
     await cog._archive_merged_threads()
 
     assert merged == []
+
+
+# --- the Open and Merge buttons under an announcement ------------------
+
+
+def make_interaction(content: str, user_id: int = OWNER_ID):
+    """A press of a button under a message saying `content`."""
+    return SimpleNamespace(
+        user=SimpleNamespace(id=user_id),
+        channel_id=THREAD_ID,
+        message=SimpleNamespace(content=content),
+        response=SimpleNamespace(send_message=AsyncMock(),
+                                 defer=AsyncMock()),
+        followup=SimpleNamespace(send=AsyncMock()),
+        edit_original_response=AsyncMock())
+
+
+@pytest.fixture
+def merging(cog, monkeypatch):
+    """Records what the cog asked the service to merge."""
+    calls = []
+
+    async def merge_pull_request(key, url):
+        calls.append((key, url))
+
+    monkeypatch.setattr(cog.service, 'merge_pull_request',
+                        merge_pull_request)
+    return calls
+
+
+async def test_an_announcement_carries_open_and_merge_buttons(
+        cog, monkeypatch):
+    channel = make_text_channel()
+    message = make_message(channel, f'<@{BOT_ID}> fix the thing')
+    thread = MagicMock(spec=discord.Thread)
+    thread.id = NEW_THREAD_ID
+    thread.typing = MagicMock(side_effect=_NoTyping)
+    thread.send = AsyncMock()
+    message.create_thread = AsyncMock(return_value=thread)
+
+    async def fake_run(key, prompt, on_progress, images=(), reconstruct=None):
+        return TaskReport(
+            answer='done', timed_out=False,
+            pull_requests=[PullRequestUpdate('jermabot', DEMO_PR, True)])
+
+    monkeypatch.setattr(cog.service, 'run', fake_run)
+
+    await cog.on_message(message)
+
+    announcement = thread.send.await_args_list[-1]
+    assert announcement.args == (f'Pull request for **jermabot**: {DEMO_PR}',)
+    opener, merge = announcement.kwargs['view'].children
+    assert (opener.label, opener.url) == ('Open', DEMO_PR)
+    assert (merge.label, merge.disabled) == ('Merge', False)
+    assert merge.custom_id == PullRequestButtons.MERGE_ID
+
+
+async def test_merge_merges_the_pull_request_its_message_announces(
+        cog, merging):
+    """The registered view has no url of its own, which is what a button
+    posted before a restart is answered by. The message says which."""
+    interaction = make_interaction(
+        f'Updated the pull request for **jermabot**: {DEMO_PR}')
+
+    await PullRequestButtons(cog)._merge(interaction)
+
+    assert merging == [(THREAD_ID, DEMO_PR)]
+    opener, merge = (
+        interaction.edit_original_response.await_args.kwargs['view'].children)
+    assert opener.url == DEMO_PR
+    assert (merge.label, merge.disabled) == ('Merged', True)
+
+
+async def test_a_stranger_cannot_merge(cog, merging):
+    interaction = make_interaction(
+        f'Pull request for **jermabot**: {DEMO_PR}', user_id=STRANGER_ID)
+
+    await PullRequestButtons(cog)._merge(interaction)
+
+    assert merging == []
+    interaction.response.send_message.assert_awaited_once_with(
+        MERGE_OWNER_ONLY, ephemeral=True)
+
+
+async def test_a_failed_merge_tells_only_the_owner_and_keeps_the_button(
+        cog, monkeypatch):
+    async def merge_pull_request(key, url):
+        raise WorkspaceError('not mergeable')
+
+    monkeypatch.setattr(cog.service, 'merge_pull_request',
+                        merge_pull_request)
+    interaction = make_interaction(
+        f'Pull request for **jermabot**: {DEMO_PR}')
+
+    await PullRequestButtons(cog)._merge(interaction)
+
+    said = interaction.followup.send.await_args
+    assert said.args == (f'{MERGE_FAILED}\nnot mergeable',)
+    assert said.kwargs == {'ephemeral': True}
+    interaction.edit_original_response.assert_not_awaited()
 
 
 def test_both_announcement_shapes_are_read():
