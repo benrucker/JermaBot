@@ -423,9 +423,8 @@ class Agent(commands.Cog):
         A thread Discord already archived is not in the library's cache,
         hence the fetch. A conversation in a DM has no thread at all.
         """
-        channel = self.bot.get_channel(key)
-        if channel is None:
-            channel = await self.bot.fetch_channel(key)
+        channel = (self.bot.get_channel(key)
+                   or await self.bot.fetch_channel(key))
         if isinstance(channel, discord.Thread) and not channel.archived:
             await channel.edit(archived=True)
 

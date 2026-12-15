@@ -411,14 +411,14 @@ class AgentTaskService:
 
     async def merged_conversations(self) -> dict[int, list[str]]:
         """The conversations whose pull requests have merged, each with
-        the merged urls, so the caller can archive their threads.
+        the urls to settle once the caller has archived its thread.
 
         A conversation is done when at least one of its pull requests
         merged and none is still open. A pull request closed without
         merging neither archives a thread nor holds one open. A
-        conversation in the middle of a turn waits for the next call. The
-        caller reports back through settle_pull_requests, and until it
-        does the same conversation is returned again.
+        conversation in the middle of a turn waits for the next call.
+        Until the caller reports back through settle_pull_requests, the
+        same conversation is returned again.
 
         Only conversations this host has a record of are watched. A
         failed lookup is printed and tried again next time.
@@ -436,29 +436,19 @@ class AgentTaskService:
                 print(f'Agent service: could not check the pull requests of '
                       f'{key}: {one_line(error)}')
                 continue
-            closed = [url for url, state in zip(pending, states)
-                      if state.get('state') == 'CLOSED'
-                      and not state.get('mergedAt')]
-            if closed:
-                self.settle_pull_requests(key, closed)
-            # Asked again, because a turn can have started while GitHub
-            # was answering.
-            if conversation.lock.locked() or any(
-                    state.get('state') == 'OPEN' for state in states):
+            if any(state.get('state') == 'OPEN' for state in states):
                 continue
-            done = [url for url, state in zip(pending, states)
-                    if state.get('mergedAt')]
-            if done:
-                merged[key] = done
+            if any(state.get('mergedAt') for state in states):
+                merged[key] = pending
+            else:
+                # All closed without merging. Nothing to archive, and
+                # nothing more to ask GitHub.
+                self.settle_pull_requests(key, pending)
         return merged
 
     def settle_pull_requests(self, key: int, urls: list[str]):
         """Stop watching these pull requests of a conversation."""
-        conversation = self.conversations.get(key)
-        if conversation is None:
-            return
-        conversation.settled_prs += [url for url in urls
-                                     if url not in conversation.settled_prs]
+        self.conversations[key].settled_prs += urls
         self._save_state()
 
     async def _startup(self):

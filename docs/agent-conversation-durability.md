@@ -295,7 +295,8 @@ as written.
   requests merged and none is still open; one closed without merging
   neither archives the thread nor holds it open. A conversation in the
   middle of a turn waits until the turn is over. Each merge archives its
-  thread once, remembered in the identity record (`settled_prs`), so a
+  thread once. The pull requests it is done with are remembered in the
+  identity record (`settled_prs`), so a
   thread the owner reopens stays open across restarts. A host that has
   lost a conversation's identity record does not watch it until a turn
   recovers it.
