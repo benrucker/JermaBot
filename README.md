@@ -96,7 +96,7 @@ JERMABOT_AGENT_REPOS_DIR=~/jermabot-agent/repos
 JERMABOT_AGENT_CONVERSATIONS_DIR=~/jermabot-agent/conversations
 ```
 
-A conversation lives in its Discord thread and survives restarts; the design is in `docs/agent-conversation-durability.md`.
+A conversation lives in its Discord thread and survives restarts; the design is in `docs/agent-conversation-durability.md`. The bot archives a thread within a minute of its pull requests merging, and posting in it again picks the conversation back up.
 
 ### Running JermaBot:
 

@@ -60,8 +60,11 @@ use is not a concern.
 3. Archived threads count. Discord auto-archives idle threads; a message in
    one unarchives it. The bot must handle the message whether or not the
    thread was in its cache when the message arrived.
-4. The bot never archives, locks, or deletes an agent thread, and sets the
-   longest auto-archive duration Discord allows when it creates one.
+4. The bot never locks or deletes an agent thread, and sets the longest
+   auto-archive duration Discord allows when it creates one. It archives a
+   thread itself in one case only: the conversation's pull requests have
+   merged (added 2026-12-14). Archiving ends nothing; by R1.3 the next
+   owner message unarchives the thread and runs as a turn.
 
 ### R2. Every turn runs with full context
 
@@ -286,6 +289,17 @@ as written.
   passed to the model. A turn rebuilt from the thread does see the
   announcements and the R3.4 line, as harness facts — which is how such a
   turn knows a pull request exists at all.
+- **A thread is archived within a minute of its pull requests merging.**
+  The agent cog polls GitHub for the pull requests in the identity
+  records. A conversation is finished when at least one of its pull
+  requests merged and none is still open; one closed without merging
+  neither archives the thread nor holds it open. A conversation in the
+  middle of a turn waits until the turn is over. Each merge archives its
+  thread once. The pull requests it is done with are remembered in the
+  identity record (`settled_prs`), so a
+  thread the owner reopens stays open across restarts. A host that has
+  lost a conversation's identity record does not watch it until a turn
+  recovers it.
 - **The pristine repo clones are retried on the next turn**, not only at
   startup. A clone that failed at boot, or a directory deleted while the
   bot ran, is re-made by the readiness check every turn passes through, so
