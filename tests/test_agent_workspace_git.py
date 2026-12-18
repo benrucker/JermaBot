@@ -142,6 +142,24 @@ async def test_a_command_that_never_starts_names_its_cause(tmp_path):
         await _run(['git', 'status'], cwd=tmp_path / 'not-a-directory')
 
 
+async def test_a_merge_squashes_under_the_title_and_number(workspace):
+    """The Merge button's commit: one, named the way GitHub names a
+    squash by pull request title, whatever the repo's own default is."""
+    url = 'https://github.com/local/demo/pull/7'
+    calls = []
+
+    async def stubbed(argv, cwd, stdin_data=None):
+        calls.append(argv)
+        return json.dumps({'title': 'Fix the thing', 'number': 7})
+
+    workspace.run_authed = stubbed
+
+    await workspace.merge_pull_request(url)
+
+    assert calls[-1] == ['gh', 'pr', 'merge', url, '--squash',
+                         '--subject', 'Fix the thing (#7)', '--body', '']
+
+
 async def test_materialize_starts_a_new_branch_from_the_base(workspace,
                                                              tmp_path):
     await workspace.ensure_repos()
