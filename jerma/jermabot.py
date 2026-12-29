@@ -12,12 +12,6 @@ class JermaBot(commands.Bot):
     jtts_engine: Any
 
     def __init__(self, path: str, track: str | None = None, **kwargs):
-        """
-        Construct JermaBot.
-
-        Sets the path and guild_info attrs to be accessed by cogs. Calls
-        its superclass's constructor as well.
-        """
         self.path = path
         self.track = track
         self.guild_infos: dict[int, GuildInfo] = dict()
