@@ -21,6 +21,7 @@ class JermaBot(commands.Bot):
         self.path = path
         self.track = track
         self.guild_infos: dict[int, GuildInfo] = dict()
+        self._commands_synced = False
         super().__init__(**kwargs)
 
     def get_cog(self, name: str) -> Any:
@@ -47,6 +48,24 @@ class JermaBot(commands.Bot):
         for guild in list(self.guilds):
             print(f'\t{guild.name}:{guild.id}')
         print("Let's fucking go, bois.")
+        await self.sync_global_commands()
+
+    async def sync_global_commands(self):
+        """Sync global commands once.
+
+        This needs to be called from `on_ready` instead of `setup_hook` so
+        that it only runs once JermaBot is healthy. Otherwise we risk
+        calling the sync endpoint in a loop and hitting rate limits.
+        """
+        if self._commands_synced:
+            return
+        self._commands_synced = True
+
+        try:
+            synced = await self.tree.sync()
+            print(f'Synced {len(synced)} global commands.')
+        except Exception as e:
+            print(f'Failed to sync global commands: {e}')
 
     def get_guildinfos(self) -> dict[int, GuildInfo]:
         """Return a GuildInfo object for the given guild id."""
