@@ -407,6 +407,11 @@ class PullRequestButtons(discord.ui.View):
 
 
 async def setup(bot):
+    # The coding agent is not offered on production. Loaded there, it
+    # would scan every guild for agent threads and poll GitHub for
+    # pull requests that belong to the beta bot.
+    if bot.track == 'production':
+        return
     await bot.add_cog(Agent(bot))
 
 
