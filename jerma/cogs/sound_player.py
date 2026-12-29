@@ -58,7 +58,7 @@ class SoundPlayer(commands.Cog):
 
     @commands.hybrid_command()
     @app_commands.default_permissions(use_application_commands=True)
-    async def volume(self, ctx: Context, volume: int):
+    async def volume(self, ctx: Context, volume: int | None = None):
         """Change the volume of played sounds."""
         if ctx.guild is None:
             print(f'{t.RED}Volume command was called in a non-guild context')
@@ -67,8 +67,8 @@ class SoundPlayer(commands.Cog):
         ginfo = self.bot.get_guildinfo(ctx.guild.id)
         old_vol = ginfo.volume
 
-        if not volume:
-            await ctx.send(f'Volume is currently at {int(old_vol*100)}, bro.')
+        if volume is None:
+            await ctx.send(f'Volume is currently at {round(old_vol * 100)}, bro.')
             return
         
         fvol = volume / 100
@@ -80,7 +80,7 @@ class SoundPlayer(commands.Cog):
         speaker = '🔇' if volume == 0 else speakers[min(int(fvol * len(speakers)), 2)]
         arrow = '⬆' if fvol > old_vol else '⬇'
         if ctx.interaction:
-            await ctx.send(speaker + arrow)
+            await ctx.send(f'{speaker} {round(old_vol * 100)}% → {volume}%')
         else:
             react = ctx.message.add_reaction
             await react(speaker)
